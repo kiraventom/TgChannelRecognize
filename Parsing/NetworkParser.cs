@@ -167,12 +167,18 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
 
     protected override async Task<IReadOnlyCollection<CommentChain>> ParseComments(CancellationToken ct)
     {
+        // Comments parsing is not implemented yet: it must not fail the run and must not
+        // touch Telegram unless the discussion group was explicitly requested.
+        if (!runOptions.HasDiscussionGroup)
+            return [];
+
         var channel = await telegramService.GetChannelById(runOptions.ChannelId);
         var discussionGroup = await GetDiscussionGroup(channel);
 
         if (discussionGroup is null)
         {
-            throw new NotSupportedException("Can't parse comments: discusssion group is null");
+            Logger.Warning("Discussion group is unavailable, comments are not parsed");
+            return [];
         }
 
         Logger.Warning("Comments parsing is yet to implemented");
