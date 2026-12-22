@@ -108,12 +108,18 @@ internal class Program
     {
         using var context = sp.GetRequiredService<ChannelContext>();
         await context.Database.MigrateAsync();
+        // WAL lets readers (e.g. the search bot) work while this process is writing. The journal
+        // mode is stored in the database file, so setting it once here is enough for every
+        // connection opened later; Microsoft.Data.Sqlite does not support it in the connection string.
+        await context.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
     }
 
     public static void SetContextOptions(DbContextOptionsBuilder options, AppPaths paths, ChannelInfo channelInfo)
     {
         var dbPath = BuildDbPath(paths, channelInfo);
-        options.UseSqlite($"Data Source={dbPath};");
+        // Default Timeout makes concurrent writers wait for the lock instead of failing immediately
+        // with "database is locked".
+        options.UseSqlite($"Data Source={dbPath};Default Timeout=30;");
     }
 
     public static string BuildDbPath(AppPaths paths, ChannelInfo channelInfo)

@@ -10,6 +10,10 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
 {
     protected const string METADATA_PATTERN = "metadata*.json";
 
+    // SQLite has a limit on the number of parameters in a single statement (32766 by default),
+    // so cache lookups are batched in chunks instead of sending every path of the day at once.
+    private const int CACHE_QUERY_CHUNK_SIZE = 500;
+
     protected ILogger Logger { get; } = logger;
     protected ChannelContext Context { get; } = context;
 
@@ -48,11 +52,31 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
         var itemDirs = Directory.EnumerateDirectories(dayDir)
             .ToHashSet();
 
+        // Collect every metadata file of the day first: the cache is then read in a few batched
+        // queries instead of one query per item directory.
+        var dayMetadatas = itemDirs
+            .Select(itemDir => (ItemDir: itemDir, Metadatas: Directory.EnumerateFiles(itemDir, METADATA_PATTERN).ToHashSet()))
+            .ToList();
+
+        var cached = new Dictionary<string, MetadataCache>();
+
+        foreach (var chunk in dayMetadatas.SelectMany(m => m.Metadatas).Chunk(CACHE_QUERY_CHUNK_SIZE))
+        {
+            var chunkPaths = chunk.ToHashSet();
+            var cachedChunk = await Context.Cache
+                .AsNoTracking()
+                .Where(c => chunkPaths.Contains(c.Path))
+                .ToDictionaryAsync(c => c.Path);
+
+            foreach (var entry in cachedChunk)
+                cached[entry.Key] = entry.Value;
+        }
+
         var items = await Context.Set<T>()
             .Where(i => itemDirs.Contains(i.DirPath))
             .ToDictionaryAsync(i => i.DirPath);
 
-        foreach (var itemDir in itemDirs)
+        foreach (var (itemDir, metadatas) in dayMetadatas)
         {
             Logger.Debug("Starting to parse item {name}", Path.GetFileName(itemDir));
 
@@ -65,9 +89,6 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
             // A new item is stored only if at least one of its metadatas was parsed: otherwise
             // the directory only contained broken metadatas and there is nothing to save.
             var hasParsedMetadata = !isNewItem;
-
-            var metadatas = Directory.EnumerateFiles(itemDir, METADATA_PATTERN)
-                .ToHashSet();
 
             if (metadatas.Count == 0)
             {
@@ -88,11 +109,6 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
                 if (!otherFiles.TryAdd(fileId, file))
                     Logger.Warning("Directory {itemDir} contains several files with id {id}, using {kept} and skipping {skipped}", itemDir, fileId, otherFiles[fileId], file);
             }
-
-            var cached = await Context.Cache
-                .AsNoTracking()
-                .Where(c => metadatas.Contains(c.Path))
-                .ToDictionaryAsync(c => c.Path);
 
             foreach (var metadata in metadatas)
             {
