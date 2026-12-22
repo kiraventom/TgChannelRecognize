@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout TgChannelRecognize
+        uses: actions/checkout@v4
+        with:
+          path: TgChannelRecognize
+
+      # TgChannelRecognize ссылается на соседние репозитории относительными путями
+      # (../TgChannelLib, ../TgChannelBackup/TgChannelBackup.Core), поэтому они
+      # клонируются в один рабочий каталог на одном уровне с этим репозиторием.
+      - name: Checkout TgChannelLib
+        uses: actions/checkout@v4
+        with:
+          repository: kiraventom/TgChannelLib
+          ref: master
+          path: TgChannelLib
+
+      - name: Checkout TgChannelBackup
+        uses: actions/checkout@v4
+        with:
+          repository: kiraventom/TgChannelBackup
+          ref: master
+          path: TgChannelBackup
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Сборка решения (TgChannelRecognize + TgChannelRecognize.Tests) с предупреждениями
+      # как ошибками, чтобы NU1903 и любые новые warning'и валили CI.
+      - name: Build
+        run: dotnet build --no-incremental -p:TreatWarningsAsErrors=true TgChannelRecognize/TgChannelRecognize.sln
+
+      - name: Test
+        run: dotnet test --no-build TgChannelRecognize/TgChannelRecognize.sln

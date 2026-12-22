@@ -1,0 +1,25 @@
+# Build context is the parent of this repository (build.context: ..), so patterns
+# match paths relative to the directory that holds the TgChannel* repositories.
+# BuildKit applies <dockerfile path>.dockerignore (this file) to that context;
+# a plain .dockerignore would only be looked up in the context root and ignored.
+
+# Build output and VCS metadata
+**/bin/
+**/obj/
+**/.git
+**/.vs/
+**/.idea/
+
+# Secrets: Telegram credentials (.env, *.env) and session files stay out of the image
+**/*.env
+**/.env
+**/*.session
+
+# Runtime data (mounted as volumes) and local leftovers
+**/config/
+**/data/
+**/*.db
+**/*.bak*
+
+# Test projects are not referenced by the published application
+**/TgChannelRecognize/TgChannelRecognize.Tests/

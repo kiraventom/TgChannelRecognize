@@ -8,6 +8,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Тестовый проект лежит в подпапке со своим csproj; его исходники и bin/obj не должны
+         попадать в сборку приложения (у корневого csproj глоб по умолчанию — **/*.cs). -->
+    <Compile Remove="TgChannelRecognize.Tests/**" />
+    <EmbeddedResource Remove="TgChannelRecognize.Tests/**" />
+    <None Remove="TgChannelRecognize.Tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../TgChannelLib/TgChannelLib.csproj" />
     <ProjectReference Include="../TgChannelBackup/TgChannelBackup.Core/TgChannelBackup.Core.csproj" />
   </ItemGroup>
@@ -18,7 +26,6 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Proxies" Version="10.0.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.2" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.2" />
     <PackageReference Include="Serilog" Version="4.3.0" />

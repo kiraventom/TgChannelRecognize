@@ -1,0 +1,20 @@
+services:
+  tg-channel-recognize:
+    build:
+      context: ..
+      dockerfile: TgChannelRecognize/Dockerfile
+    restart: "no"
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - HOME=/home/kiraventom
+    env_file:
+      - .env
+    working_dir: /session
+    volumes:
+      - /home/kiraventom/.config/TgChannelRecognize:/home/kiraventom/.config/TgChannelRecognize
+      - /home/kiraventom/.local/share/TgChannelRecognize:/home/kiraventom/.local/share/TgChannelRecognize
+      - /home/kiraventom/.config/TgChannelRecognize/session/WTelegram.session:/app/WTelegram.session

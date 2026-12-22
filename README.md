@@ -3,7 +3,7 @@
 ### Features
 - Runs OCR on the visual media in the channel: photos, videos (paid media are not supported)
   - Every photo is recognized with `tesseract`
-  - For every video 10 frames are fetched with `ffmpeg`, then recognized with `tesseract` 
+  - For every video 5 frames are fetched with `ffmpeg`, then recognized with `tesseract` 
 - Two modes of recognition:
   - Online recognition: can be ran against the channel directly; app downloads media from channel one-by-one, runs recognitions and deletes the files
   - Offline recognition: can be ran the offline backup created with [TgChannelBackup](https://github.com/kiraventom/TgChannelBackup)

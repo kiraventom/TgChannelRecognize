@@ -3,3 +3,4 @@ obj
 *~
 *.swp
 .env
+*.session

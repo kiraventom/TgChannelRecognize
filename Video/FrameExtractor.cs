@@ -23,29 +23,80 @@ public class FrameExtractor(ILogger logger)
             return [];
         }
 
-        if (!(await IsVideo(media.FilePath)))
+        // One ffprobe run tells both whether the file is a video in a supported container and how long it is.
+        var probe = await Probe(media.FilePath);
+
+        if (!probe.IsVideo)
             return [];
 
-        var frames = await ExtractFrames(media.FilePath);
+        if (probe.Duration is null)
+        {
+            logger.Error("Can't parse duration as double: \"{duration}\"", probe.DurationRaw ?? string.Empty);
+            return [];
+        }
+
+        var frames = await ExtractFrames(media.FilePath, probe.Duration.Value);
         return frames;
     }
 
-    private async Task<IReadOnlyCollection<string>> ExtractFrames(string filepath, int frameCount = 5)
-    {
-        double duration = 0;
+    private readonly record struct MediaProbe(bool IsVideo, double? Duration, string DurationRaw);
 
+    // Probes container, streams and duration in a single ffprobe call. -select_streams V keeps the
+    // previous behaviour: attached pictures (cover art) do not count as a video stream.
+    private async Task<MediaProbe> Probe(string filepath)
+    {
+        var result = await RunFfprobe(
+            "-v", "error",
+            "-select_streams", "V",
+            "-show_entries", "format=format_name,duration:stream=codec_type",
+            "-of", "default=nw=1",
+            filepath);
+
+        if (result.ExitCode != 0)
+        {
+            logger.Information("{path}: Can't check container: ffprobe returned {exitCode}", filepath, result.ExitCode);
+            return new MediaProbe(false, null, null);
+        }
+
+        var formatNames = new List<string>();
+        var hasVideoStream = false;
+        string durationRaw = null;
+        double? duration = null;
+
+        foreach (var line in result.Output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (line.StartsWith("codec_type=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (line["codec_type=".Length..].Trim().Equals("video", StringComparison.OrdinalIgnoreCase))
+                    hasVideoStream = true;
+            }
+            else if (line.StartsWith("format_name=", StringComparison.OrdinalIgnoreCase))
+            {
+                formatNames.AddRange(line["format_name=".Length..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
+            else if (line.StartsWith("duration=", StringComparison.OrdinalIgnoreCase))
+            {
+                durationRaw = line["duration=".Length..].Trim();
+
+                if (double.TryParse(durationRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+                    duration = parsed;
+            }
+        }
+
+        var isMovOrMp4Family = formatNames.Any(n =>
+            n.Equals("mov", StringComparison.OrdinalIgnoreCase) ||
+            n.Equals("mp4", StringComparison.OrdinalIgnoreCase));
+
+        return new MediaProbe(isMovOrMp4Family && hasVideoStream, duration, durationRaw);
+    }
+
+    private async Task<IReadOnlyCollection<string>> ExtractFrames(string filepath, double duration, int frameCount = 5)
+    {
         if (frameCount <= 0)
         {
             logger.Error("Can't extract {frameCount} frames", frameCount);
             return [];
-        }
-        else
-        {
-            var durationNullable = await GetDurationSeconds(filepath);
-            if (durationNullable is null)
-                return [];
-
-            duration = durationNullable.Value;
         }
 
         var step = duration / (frameCount + 1);
@@ -57,92 +108,57 @@ public class FrameExtractor(ILogger logger)
             var timestamp = step * (i + 1);
             var framePath = Path.ChangeExtension(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName().Replace(".", string.Empty)), ".png");
 
-            var result = await RunFfmpeg($"-hide_banner -y -ss {timestamp} -i \"{filepath}\" -frames:v 1 \"{framePath}\"");
+            var timestampArg = timestamp.ToString(CultureInfo.InvariantCulture);
+            var result = await RunFfmpeg(
+                "-hide_banner", "-y", "-ss", timestampArg, "-i", filepath, "-frames:v", "1", framePath);
 
             if (result.ExitCode != 0)
             {
-                logger.Error("{file}: couldn't extract frame at {timestamp}, ffmpeg returned {exitCode}", filepath, timestamp, result.ExitCode);
+                logger.Error("{file}: couldn't extract frame at {timestamp}, ffmpeg returned {exitCode}", filepath, timestampArg, result.ExitCode);
+                DeleteFiles(frames.Append(framePath));
                 return [];
             }
 
             if (File.Exists(framePath))
                 frames.Add(framePath);
             else
-                logger.Warning("{path}: ffmpeg returned 0, but frame [{i}] at {ts} '{framePath}' does not exist", filepath, i, timestamp, framePath);
+                logger.Warning("{path}: ffmpeg returned 0, but frame [{i}] at {ts} '{framePath}' does not exist", filepath, i, timestampArg, framePath);
         }
 
         return frames;
     }
 
-    private async Task<double?> GetDurationSeconds(string filepath)
+    private void DeleteFiles(IEnumerable<string> files)
     {
-        var result = await RunFfprobe($"-v error -show_entries format=duration -of default=nw=1:nk=1 \"{filepath}\"");
-
-        if (result.ExitCode != 0)
+        foreach (var file in files)
         {
-            logger.Error("Can't get duration: ffprobe returned {exitCode}", result.ExitCode);
-            return null;
+            try
+            {
+                if (File.Exists(file))
+                    File.Delete(file);
+            }
+            catch (Exception ex)
+            {
+                logger.Warning(ex, "Failed to delete frame {path}", file);
+            }
         }
-
-        var durationStr = result.Output.Trim();
-        if (double.TryParse(durationStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var duration) && duration > 0)
-            return duration;
-
-        logger.Error("Can't parse duration as double: \"{duration}\"", durationStr);
-        return null;
     }
 
-    private async Task<bool> IsVideo(string filepath)
-    {
-        var formatResult = await RunFfprobe(
-            $"-v error -show_entries format=format_name -of default=nw=1:nk=1 \"{filepath}\"");
+    private static Task<FfmpegResult> RunFfmpeg(params string[] arguments) => RunTool("ffmpeg", arguments);
 
-        if (formatResult.ExitCode != 0)
-        {
-            logger.Information("{path}: Can't check container: ffprobe returned {exitCode}", filepath, formatResult.ExitCode);
-            return false;
-        }
+    private static Task<FfmpegResult> RunFfprobe(params string[] arguments) => RunTool("ffprobe", arguments);
 
-        var formatNames = formatResult.Output
-            .Trim()
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        var isMovOrMp4Family = formatNames.Any(n =>
-            n.Equals("mov", StringComparison.OrdinalIgnoreCase) ||
-            n.Equals("mp4", StringComparison.OrdinalIgnoreCase));
-
-        if (!isMovOrMp4Family)
-            return false;
-
-        var videoStreamResult = await RunFfprobe(
-            $"-v error -select_streams V -show_entries stream=codec_type -of default=nw=1 \"{filepath}\"");
-
-        if (videoStreamResult.ExitCode != 0)
-        {
-            logger.Error("Can't check if media has video stream: ffprobe returned {exitCode}", videoStreamResult.ExitCode);
-            return false;
-        }
-
-        var hasRealVideoStream = videoStreamResult.Output
-            .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(l => l.Equals("codec_type=video", StringComparison.OrdinalIgnoreCase));
-
-        return hasRealVideoStream;
-    }
-
-    private static Task<FfmpegResult> RunFfmpeg(string arguments) => RunTool("ffmpeg", arguments);
-
-    private static Task<FfmpegResult> RunFfprobe(string arguments) => RunTool("ffprobe", arguments);
-
-    private static async Task<FfmpegResult> RunTool(string toolName, string arguments)
+    private static async Task<FfmpegResult> RunTool(string toolName, params string[] arguments)
     {
         var psi = new ProcessStartInfo
         {
             FileName = toolName,
-            Arguments = arguments,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+
+        foreach (var argument in arguments)
+            psi.ArgumentList.Add(argument);
 
         using var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
 

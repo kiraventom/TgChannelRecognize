@@ -70,8 +70,9 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
                 await foreach (var media in ParseDay<Post>(postParser, lastDayPath, ct))
                     yield return media;
 
-                Directory.Delete(lastDayPath, recursive: true);
-                Logger.Information("Day {day} recognized, deleted", lastDayPath);
+                if (TryDeleteTempDay(lastDayPath))
+                    Logger.Information("Day {day} recognized, deleted", lastDayPath);
+
                 lastDayPath = dayPath;
             }
         }
@@ -81,8 +82,38 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
             await foreach (var media in ParseDay<Post>(postParser, lastDayPath, ct))
                 yield return media;
 
-            Directory.Delete(lastDayPath, recursive: true);
+            TryDeleteTempDay(lastDayPath);
         }
+    }
+
+    private bool TryDeleteTempDay(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Logger.Error("Refusing to delete empty day path");
+            return false;
+        }
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), Program.PROJECT_NAME);
+        var fullPath = Path.GetFullPath(path);
+        var fullTempRoot = Path.GetFullPath(tempRoot);
+        var tempRootPrefix = fullTempRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullTempRoot
+            : fullTempRoot + Path.DirectorySeparatorChar;
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        if (!fullPath.StartsWith(tempRootPrefix, comparison))
+        {
+            Logger.Error("Refusing to delete day path {path}: it is outside of {root}", fullPath, fullTempRoot);
+            return false;
+        }
+
+        if (!Directory.Exists(fullPath))
+            return false;
+
+        Directory.Delete(fullPath, recursive: true);
+        return true;
     }
 
     private async IAsyncEnumerable<DownloadResult> ProcessMessages(InputPeerChannel channel, long startId, [EnumeratorCancellation] CancellationToken ct)
@@ -137,7 +168,7 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
     protected override async Task<IReadOnlyCollection<CommentChain>> ParseComments(CancellationToken ct)
     {
         var channel = await telegramService.GetChannelById(runOptions.ChannelId);
-        var discussionGroup = GetDiscussionGroup(channel);
+        var discussionGroup = await GetDiscussionGroup(channel);
 
         if (discussionGroup is null)
         {
