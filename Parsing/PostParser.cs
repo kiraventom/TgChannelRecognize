@@ -30,7 +30,8 @@ public class PostParser(ILogger logger, RunOptions runOptions, IReadOnlyCollecti
             return;
         }
 
-        if (!maxIdEl.TryGetInt32(out var maxId))
+        // TryGetInt32 не терпит не-Number (бросает InvalidOperationException), поэтому тип проверяем явно
+        if (maxIdEl.ValueKind != JsonValueKind.Number || !maxIdEl.TryGetInt32(out var maxId))
         {
             logger.Warning("Post {id} has non-integer max_id {maxId}", post.TelegramId, maxIdEl.GetRawText());
             return;

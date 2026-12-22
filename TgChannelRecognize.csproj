@@ -8,6 +8,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Тестовый проект лежит в подпапке со своим csproj; его исходники и bin/obj не должны
+         попадать в сборку приложения (у корневого csproj глоб по умолчанию — **/*.cs). -->
+    <Compile Remove="TgChannelRecognize.Tests/**" />
+    <EmbeddedResource Remove="TgChannelRecognize.Tests/**" />
+    <None Remove="TgChannelRecognize.Tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../TgChannelLib/TgChannelLib.csproj" />
     <ProjectReference Include="../TgChannelBackup/TgChannelBackup.Core/TgChannelBackup.Core.csproj" />
   </ItemGroup>
