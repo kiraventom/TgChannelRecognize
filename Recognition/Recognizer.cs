@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using Serilog;
 using TgChannelLib.Model;
 using TgChannelRecognize.Video;
@@ -7,15 +6,15 @@ using System.Globalization;
 
 namespace TgChannelRecognize.Recognition;
 
-public class Recognizer(ILogger logger, RunOptions runOptions, Config config, TgChannelLib.Model.ChannelContext context, FrameExtractor frameExtractor)
+public class Recognizer(ILogger logger, Config config, FrameExtractor frameExtractor)
 {
     private const string DEFAULT_TESSERACT_FILENAME = "tesseract";
     private const string TSV_TYPE = "tsv";
     private const string TSV_EXTENSION = $".{TSV_TYPE}";
     private const float CONFIDENCE_THRESHOLD = 0.75f;
 
-    private const int OFFLINE_CHUNK_SIZE = 50;
-    private const int NETWORK_CHUNK_SIZE = 1;
+    // Progress log step: report every N recognized files
+    private const int RECOGNIZED_LOG_STEP = 50;
 
     private string TesseractFile => string.IsNullOrEmpty(config.TesseractFile) ? DEFAULT_TESSERACT_FILENAME : config.TesseractFile;
 
@@ -55,21 +54,10 @@ public class Recognizer(ILogger logger, RunOptions runOptions, Config config, Tg
     {
         logger.Information("Starting to recognize media");
 
-        var chunkSize = runOptions.RunMode == RunMode.Offline
-            ? OFFLINE_CHUNK_SIZE
-            : NETWORK_CHUNK_SIZE;
-
-        var chunks = medias.Chunk(chunkSize);
-
-        await foreach (var chunk in chunks)
+        await foreach (var media in medias)
         {
-            foreach (var media in chunk)
-            {
-                await RecognizeMedia(media, ct);
-            }
-
-            await context.SaveChangesAsync();
-            context.ChangeTracker.Clear();
+            ct.ThrowIfCancellationRequested();
+            await RecognizeMedia(media, ct);
         }
 
         logger.Information("Media recognized");
@@ -86,7 +74,7 @@ public class Recognizer(ILogger logger, RunOptions runOptions, Config config, Tg
     {
         ++_totalRecognizedCount;
 
-        if (_totalRecognizedCount % OFFLINE_CHUNK_SIZE == 0)
+        if (_totalRecognizedCount % RECOGNIZED_LOG_STEP == 0)
             logger.Information("Recognized {count} files, still going...", _totalRecognizedCount);
     }
 
