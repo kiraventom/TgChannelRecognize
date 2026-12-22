@@ -10,7 +10,34 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
 {
     protected override bool IgnoreMismatch => true;
 
-    public override Task Init() => telegramService.LogIn();
+    public override async Task Init()
+    {
+        await telegramService.LogIn();
+        await SaveChannelUsername();
+    }
+
+    private async Task SaveChannelUsername()
+    {
+        var username = await telegramService.GetChannelUsername(runOptions.ChannelId);
+
+        if (string.IsNullOrEmpty(username))
+            Logger.Information("Channel {channelId} has no public username", runOptions.ChannelId);
+        else
+            Logger.Information("Channel {channelId} username is @{username}", runOptions.ChannelId, username);
+
+        var metadata = await Context.ChannelMetadata.FindAsync(runOptions.ChannelId);
+        if (metadata is not null && metadata.Username == username)
+            return;
+
+        if (metadata is null)
+        {
+            metadata = new ChannelMetadata { ChannelId = runOptions.ChannelId };
+            Context.ChannelMetadata.Add(metadata);
+        }
+
+        metadata.Username = username;
+        await Context.SaveChangesAsync();
+    }
 
     protected override async IAsyncEnumerable<Media> ParseChannel(IReadOnlyCollection<CommentChain> comments, [EnumeratorCancellation] CancellationToken ct)
     {
