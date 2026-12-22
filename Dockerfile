@@ -12,7 +12,7 @@ COPY TgChannelLib/ TgChannelLib/
 COPY TgChannelBackup/TgChannelBackup.Core/ TgChannelBackup/TgChannelBackup.Core/
 
 WORKDIR /source/TgChannelRecognize
-RUN dotnet publish -c Release -o /app
+RUN dotnet publish TgChannelRecognize.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 RUN apt-get update \
