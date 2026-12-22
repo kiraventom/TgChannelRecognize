@@ -137,7 +137,7 @@ public class NetworkParser(ILogger logger, RunOptions runOptions, ChannelContext
     protected override async Task<IReadOnlyCollection<CommentChain>> ParseComments(CancellationToken ct)
     {
         var channel = await telegramService.GetChannelById(runOptions.ChannelId);
-        var discussionGroup = GetDiscussionGroup(channel);
+        var discussionGroup = await GetDiscussionGroup(channel);
 
         if (discussionGroup is null)
         {

@@ -35,7 +35,7 @@ public class ChannelInfo : IChannelInfo
             var underscoreIndex = discussionDirName.IndexOf('_');
             if (underscoreIndex != -1)
             {
-                var discussionIdStr = discussionDirName.Substring(+1);
+                var discussionIdStr = discussionDirName.Substring(underscoreIndex + 1);
                 if (long.TryParse(discussionIdStr, out var di))
                     discussionGroupId = di;
                 else

@@ -62,6 +62,10 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
                 ? new T() { DirPath = itemDir }
                 : items[itemDir];
 
+            // A new item is stored only if at least one of its metadatas was parsed: otherwise
+            // the directory only contained broken metadatas and there is nothing to save.
+            var hasParsedMetadata = !isNewItem;
+
             var metadatas = Directory.EnumerateFiles(itemDir, METADATA_PATTERN)
                 .ToHashSet();
 
@@ -71,9 +75,19 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
                 continue;
             }
 
-            var otherFiles = Directory.EnumerateFiles(itemDir)
-                .Except(metadatas)
-                .ToDictionary(f => long.Parse(Path.GetFileNameWithoutExtension(f)));
+            var otherFiles = new Dictionary<long, string>();
+
+            foreach (var file in Directory.EnumerateFiles(itemDir).Except(metadatas))
+            {
+                if (!long.TryParse(Path.GetFileNameWithoutExtension(file), out var fileId))
+                {
+                    Logger.Warning("Directory {itemDir} contains a file with non-numeric name {file}, skipping", itemDir, file);
+                    continue;
+                }
+
+                if (!otherFiles.TryAdd(fileId, file))
+                    Logger.Warning("Directory {itemDir} contains several files with id {id}, using {kept} and skipping {skipped}", itemDir, fileId, otherFiles[fileId], file);
+            }
 
             var cached = await Context.Cache
                 .AsNoTracking()
@@ -99,10 +113,18 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
                     mismatch = true;
                 }
 
-                await foreach (var media in ParseMetadata(fi, item, otherFiles, itemParser))
-                {
+                // yield return is not allowed inside try/catch, so the media of a single metadata
+                // are collected first: a malformed metadata is logged and skipped instead of
+                // aborting the whole run, and its cache record is not written.
+                var parsed = await TryParseMetadata(fi, item, otherFiles, itemParser);
+
+                if (parsed.Skipped)
+                    continue;
+
+                hasParsedMetadata = true;
+
+                foreach (var media in parsed.Media)
                     yield return media;
-                }
 
                 if (mismatch)
                 {
@@ -122,7 +144,7 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
                 cacheWritesProgress?.Report(1);
             }
 
-            if (isNewItem)
+            if (isNewItem && hasParsedMetadata)
                 Context.Set<T>().Add(item);
 
             Logger.Debug("Successfully parsed item {name}", Path.GetFileName(itemDir));
@@ -135,8 +157,39 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
         IncreaseDaysCount();
     }
 
-    private async IAsyncEnumerable<Media> ParseMetadata(FileInfo metadata, Item item, IReadOnlyDictionary<long, string> otherFiles, IItemParser itemParser)
+    private readonly record struct ParseMetadataResult(bool Skipped, List<Media> Media);
+
+    // Runs ParseMetadata, turning any exception (broken JSON, unexpected shape, parser bug) into an error log
+    // and rolling the item back to its state before this metadata, so nothing from a failed metadata
+    // leaks into the database or the cache.
+    private async Task<ParseMetadataResult> TryParseMetadata(FileInfo metadata, Item item, IReadOnlyDictionary<long, string> otherFiles, IItemParser itemParser)
     {
+        var telegramId = item.TelegramId;
+        var dt = item.DT;
+        var text = item.Text;
+        var mediaCount = item.Media.Count;
+
+        try
+        {
+            return await ParseMetadata(metadata, item, otherFiles, itemParser);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "Failed to parse metadata {file}, skipping", metadata);
+
+            item.TelegramId = telegramId;
+            item.DT = dt;
+            item.Text = text;
+            while (item.Media.Count > mediaCount)
+                item.Media.RemoveAt(item.Media.Count - 1);
+
+            return new ParseMetadataResult(true, []);
+        }
+    }
+
+    private async Task<ParseMetadataResult> ParseMetadata(FileInfo metadata, Item item, IReadOnlyDictionary<long, string> otherFiles, IItemParser itemParser)
+    {
+        List<Media> parsedMedia = [];
         JsonDocument jDoc;
 
         using (var metadataFile = metadata.OpenRead())
@@ -144,82 +197,141 @@ public abstract class MetadataParser(ILogger logger, ChannelContext context) : I
             jDoc = await JsonDocument.ParseAsync(metadataFile);
         }
 
-        var rootEl = jDoc.RootElement;
-
-        var id = rootEl.GetProperty("id").GetInt32();
-        var dt = rootEl.GetProperty("date").GetDateTimeOffset();
-        var text = rootEl.GetProperty("message").GetString();
-        var groupId = rootEl.GetProperty("grouped_id").GetInt64();
-
-        // All props are either the only or the first
-        if (item.TelegramId == default || item.TelegramId > id)
-            item.TelegramId = id;
-
-        if (item.DT == default || item.DT > dt)
-            item.DT = dt.UtcDateTime;
-
-        if (!string.IsNullOrEmpty(text))
-            item.Text = text;
-
-        var media = GetMedia(metadata, rootEl, otherFiles);
-
-        if (media is { } m)
+        using (jDoc)
         {
-            var mediaModel = new Media()
-            {
-                TelegramId = id,
-                DT = dt.UtcDateTime,
-                FilePath = m.File,
-                Type = m.Type,
-            };
+            var rootEl = jDoc.RootElement;
 
-            item.Media.Add(mediaModel);
-            yield return mediaModel;
+            if (rootEl.ValueKind != JsonValueKind.Object)
+            {
+                Logger.Warning("Metadata {file} does not contain a JSON object, skipping", metadata);
+                return new ParseMetadataResult(true, parsedMedia);
+            }
+
+            if (!rootEl.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number || !idEl.TryGetInt32(out var id))
+            {
+                Logger.Warning("Metadata {file} does not have a valid \"id\" property, skipping", metadata);
+                return new ParseMetadataResult(true, parsedMedia);
+            }
+
+            if (!rootEl.TryGetProperty("date", out var dateEl) || dateEl.ValueKind != JsonValueKind.String || !dateEl.TryGetDateTimeOffset(out var dt))
+            {
+                Logger.Warning("Metadata {file} does not have a valid \"date\" property, skipping", metadata);
+                return new ParseMetadataResult(true, parsedMedia);
+            }
+
+            var text = rootEl.TryGetProperty("message", out var messageEl) && messageEl.ValueKind == JsonValueKind.String
+                ? messageEl.GetString()
+                : null;
+
+            // grouped_id is optional: 0 means "not a part of an album"
+            var groupId = rootEl.TryGetProperty("grouped_id", out var groupedIdEl)
+                && groupedIdEl.ValueKind == JsonValueKind.Number
+                && groupedIdEl.TryGetInt64(out var groupedId)
+                    ? groupedId
+                    : 0;
+
+            var dtUtc = dt.UtcDateTime;
+
+            // All props are either the only or the first
+            if (item.TelegramId == default || item.TelegramId > id)
+                item.TelegramId = id;
+
+            if (item.DT == default || item.DT > dtUtc)
+                item.DT = dtUtc;
+
+            if (!string.IsNullOrEmpty(text))
+                item.Text = text;
+
+            var media = GetMedia(metadata, rootEl, otherFiles);
+
+            if (media is { } m)
+            {
+                var mediaModel = new Media()
+                {
+                    TelegramId = id,
+                    DT = dtUtc,
+                    FilePath = m.File,
+                    Type = m.Type,
+                };
+
+                item.Media.Add(mediaModel);
+                parsedMedia.Add(mediaModel);
+            }
+
+            itemParser.ParseItem(item, rootEl);
         }
 
-        itemParser.ParseItem(item, rootEl);
+        return new ParseMetadataResult(false, parsedMedia);
+    }
+
+    private static bool TryGetMediaFileId(JsonElement mediaEl, out long fileId)
+    {
+        fileId = 0;
+
+        if (mediaEl.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (!mediaEl.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number)
+            return false;
+
+        return idEl.TryGetInt64(out fileId);
     }
 
     private (MediaType Type, string File)? GetMedia(FileInfo metadata, JsonElement rootEl, IReadOnlyDictionary<long, string> files)
     {
-        var media = rootEl.GetProperty("media");
-        if (media.ValueKind != JsonValueKind.Null)
+        if (!rootEl.TryGetProperty("media", out var media) || media.ValueKind == JsonValueKind.Null)
+            return null;
+
+        if (media.ValueKind != JsonValueKind.Object)
         {
-            if (media.TryGetProperty("photo", out var photo))
-            {
-                var fileId = photo.GetProperty("id").GetInt64();
-                if (files.TryGetValue(fileId, out var file))
-                    return (MediaType.Photo, file);
+            Logger.Warning("Metadata {metadata}: property \"media\" is not an object", metadata.FullName);
+            return null;
+        }
 
-                Logger.Error("Metadata {metadata} references media {id}, but there's no file with that name", metadata, fileId);
+        if (media.TryGetProperty("photo", out var photo))
+        {
+            if (!TryGetMediaFileId(photo, out var fileId))
+            {
+                Logger.Warning("Metadata {metadata}: property \"media.photo\" does not have a valid \"id\"", metadata.FullName);
                 return null;
             }
-            else if (media.TryGetProperty("document", out var document))
-            {
-                var fileId = document.GetProperty("id").GetInt64();
-                if (files.TryGetValue(fileId, out var file))
-                    return (MediaType.Document, file);
 
-                Logger.Error("Metadata {metadata} references media {id}, but there's no file with that name", metadata, fileId);
+            if (files.TryGetValue(fileId, out var file))
+                return (MediaType.Photo, file);
+
+            Logger.Error("Metadata {metadata} references media {id}, but there's no file with that name", metadata, fileId);
+            return null;
+        }
+        else if (media.TryGetProperty("document", out var document))
+        {
+            if (!TryGetMediaFileId(document, out var fileId))
+            {
+                Logger.Warning("Metadata {metadata}: property \"media.document\" does not have a valid \"id\"", metadata.FullName);
                 return null;
             }
-            else if (media.TryGetProperty("webpage", out _))
-            {
-                // Ignore for now
-            }
-            else if (media.TryGetProperty("poll", out _))
-            {
-                // Ignore for now
-            }
-            else if (media.TryGetProperty("extended_media", out _))
-            {
-                // Ignore for now
-            }
-            else
-            {
-                Logger.Warning("Metadata {metadata}: property \"media\" is not null, but does not contain neither \"photo\" nor \"document\"", metadata.FullName);
-                return null;
-            }
+
+            if (files.TryGetValue(fileId, out var file))
+                return (MediaType.Document, file);
+
+            Logger.Error("Metadata {metadata} references media {id}, but there's no file with that name", metadata, fileId);
+            return null;
+        }
+        else if (media.TryGetProperty("webpage", out _))
+        {
+            // Ignore for now
+        }
+        else if (media.TryGetProperty("poll", out _))
+        {
+            // Ignore for now
+        }
+        else if (media.TryGetProperty("extended_media", out _))
+        {
+            // Ignore for now
+        }
+        else
+        {
+            Logger.Warning("Metadata {metadata}: property \"media\" is not null, but does not contain neither \"photo\" nor \"document\"", metadata.FullName);
+            return null;
         }
 
         return null;

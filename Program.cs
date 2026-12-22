@@ -203,7 +203,7 @@ internal class Program
         if (!CheckTesseractLangs(config))
             return false;
 
-        if (CheckTessdataDir(Environment.GetEnvironmentVariable("$TESSDATA_PREFIX"), ref tessdataDir))
+        if (CheckTessdataDir(Environment.GetEnvironmentVariable("TESSDATA_PREFIX"), ref tessdataDir))
             return true;
 
         if (CheckTessdataDir(config.TessdataDir, ref tessdataDir))
