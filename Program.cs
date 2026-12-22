@@ -236,17 +236,29 @@ internal class Program
         if (config.Languages.Count == 0)
             return true;
 
+        var tesseractFile = string.IsNullOrEmpty(config.TesseractFile) ? "tesseract" : config.TesseractFile;
+
         var psi = new ProcessStartInfo()
         {
-            FileName = "tesseract",
-            Arguments = "--list-langs",
+            FileName = tesseractFile,
+            UseShellExecute = false,
             RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
         };
 
+        psi.ArgumentList.Add("--list-langs");
+
         using var process = Process.Start(psi);
+
+        // Start reading before waiting, otherwise a chatty process can fill a pipe and deadlock
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+
         process.WaitForExit();
 
-        var output = process.StandardOutput.ReadToEnd();
+        var output = outputTask.GetAwaiter().GetResult();
+        _ = errorTask.GetAwaiter().GetResult();
         var lines = output.Split(Environment.NewLine, StringSplitOptions.TrimEntries);
 
         bool result = true;
@@ -401,7 +413,12 @@ internal class Program
             .MinimumLevel.Debug()
             .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
             .WriteTo.Console(LogEventLevel.Information)
-            .WriteTo.File(logFile, rollingInterval: RollingInterval.Day)
+            .WriteTo.File(logFile,
+                restrictedToMinimumLevel: LogEventLevel.Information,
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 14,
+                fileSizeLimitBytes: 50_000_000,
+                rollOnFileSizeLimit: true)
             .CreateLogger();
 
         Log.Logger = logger;

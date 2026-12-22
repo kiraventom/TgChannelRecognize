@@ -30,7 +30,11 @@ public class PostParser(ILogger logger, RunOptions runOptions, IReadOnlyCollecti
             return;
         }
 
-        var maxId = maxIdEl.GetInt32();
+        if (!maxIdEl.TryGetInt32(out var maxId))
+        {
+            logger.Warning("Post {id} has non-integer max_id {maxId}", post.TelegramId, maxIdEl.GetRawText());
+            return;
+        }
 
         if (maxId != 0)
         {

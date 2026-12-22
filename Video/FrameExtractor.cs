@@ -57,18 +57,21 @@ public class FrameExtractor(ILogger logger)
             var timestamp = step * (i + 1);
             var framePath = Path.ChangeExtension(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName().Replace(".", string.Empty)), ".png");
 
-            var result = await RunFfmpeg($"-hide_banner -y -ss {timestamp} -i \"{filepath}\" -frames:v 1 \"{framePath}\"");
+            var timestampArg = timestamp.ToString(CultureInfo.InvariantCulture);
+            var result = await RunFfmpeg(
+                "-hide_banner", "-y", "-ss", timestampArg, "-i", filepath, "-frames:v", "1", framePath);
 
             if (result.ExitCode != 0)
             {
-                logger.Error("{file}: couldn't extract frame at {timestamp}, ffmpeg returned {exitCode}", filepath, timestamp, result.ExitCode);
+                logger.Error("{file}: couldn't extract frame at {timestamp}, ffmpeg returned {exitCode}", filepath, timestampArg, result.ExitCode);
+                DeleteFiles(frames.Append(framePath));
                 return [];
             }
 
             if (File.Exists(framePath))
                 frames.Add(framePath);
             else
-                logger.Warning("{path}: ffmpeg returned 0, but frame [{i}] at {ts} '{framePath}' does not exist", filepath, i, timestamp, framePath);
+                logger.Warning("{path}: ffmpeg returned 0, but frame [{i}] at {ts} '{framePath}' does not exist", filepath, i, timestampArg, framePath);
         }
 
         return frames;
@@ -76,7 +79,8 @@ public class FrameExtractor(ILogger logger)
 
     private async Task<double?> GetDurationSeconds(string filepath)
     {
-        var result = await RunFfprobe($"-v error -show_entries format=duration -of default=nw=1:nk=1 \"{filepath}\"");
+        var result = await RunFfprobe(
+            "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", filepath);
 
         if (result.ExitCode != 0)
         {
@@ -95,7 +99,7 @@ public class FrameExtractor(ILogger logger)
     private async Task<bool> IsVideo(string filepath)
     {
         var formatResult = await RunFfprobe(
-            $"-v error -show_entries format=format_name -of default=nw=1:nk=1 \"{filepath}\"");
+            "-v", "error", "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1", filepath);
 
         if (formatResult.ExitCode != 0)
         {
@@ -115,7 +119,7 @@ public class FrameExtractor(ILogger logger)
             return false;
 
         var videoStreamResult = await RunFfprobe(
-            $"-v error -select_streams V -show_entries stream=codec_type -of default=nw=1 \"{filepath}\"");
+            "-v", "error", "-select_streams", "V", "-show_entries", "stream=codec_type", "-of", "default=nw=1", filepath);
 
         if (videoStreamResult.ExitCode != 0)
         {
@@ -130,19 +134,37 @@ public class FrameExtractor(ILogger logger)
         return hasRealVideoStream;
     }
 
-    private static Task<FfmpegResult> RunFfmpeg(string arguments) => RunTool("ffmpeg", arguments);
+    private void DeleteFiles(IEnumerable<string> files)
+    {
+        foreach (var file in files)
+        {
+            try
+            {
+                if (File.Exists(file))
+                    File.Delete(file);
+            }
+            catch (Exception ex)
+            {
+                logger.Warning(ex, "Failed to delete frame {path}", file);
+            }
+        }
+    }
 
-    private static Task<FfmpegResult> RunFfprobe(string arguments) => RunTool("ffprobe", arguments);
+    private static Task<FfmpegResult> RunFfmpeg(params string[] arguments) => RunTool("ffmpeg", arguments);
 
-    private static async Task<FfmpegResult> RunTool(string toolName, string arguments)
+    private static Task<FfmpegResult> RunFfprobe(params string[] arguments) => RunTool("ffprobe", arguments);
+
+    private static async Task<FfmpegResult> RunTool(string toolName, params string[] arguments)
     {
         var psi = new ProcessStartInfo
         {
             FileName = toolName,
-            Arguments = arguments,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+
+        foreach (var argument in arguments)
+            psi.ArgumentList.Add(argument);
 
         using var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
